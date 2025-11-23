@@ -11,11 +11,13 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.google.ar.core.ArCoreApk
-import com.google.ar.core.CameraConfig
 import com.google.ar.core.Config
 import com.google.ar.core.Frame
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
+import com.google.ar.core.Plane
+import com.google.ar.core.Point
+import com.google.ar.core.DepthPoint
 import com.google.ar.core.exceptions.CameraNotAvailableException
 import com.google.ar.core.examples.java.common.helpers.CameraPermissionHelper
 import com.google.ar.core.examples.java.common.helpers.DisplayRotationHelper
@@ -57,7 +59,6 @@ class DinoARView(
  
     private var session: Session? = null
     private var installRequested = false
-    private var shouldConfigureSession = false
 
     @Volatile // Ensures visibility across threads
     private var isSessionResumed = false
@@ -226,32 +227,34 @@ class DinoARView(
                     try {
                         val frame = currentSession.update()
 
-                        // 1. Define an estimated distance for the object.
-                        // This is how far from the camera the object will initially appear.
-                        val approximateDistanceMeters = 0.5f;
+                        // --- DEPTH API LOGIC ---
+                        // Standard hitTest automatically uses the Depth Map if available.
+                        // It returns a list sorted by distance (closest first).
+                        val hitResults = frame.hitTest(screenX, screenY)
 
-                        // 2. Use hitTestInstantPlacement with the screen coordinates and distance.
-                        val hitResults = frame.hitTestInstantPlacement(screenX, screenY, approximateDistanceMeters)
-
-                        if (hitResults.isNotEmpty()) {
-                            val hit = hitResults.first() // We can just take the first result
-
-                            // This trackable will be an InstantPlacementPoint.
+                        // We filter for a valid trackable.
+                        // Priority 1: A Plane (most stable, if the object is large enough to be a plane)
+                        // Priority 2: A DepthPoint (allows placement on irregular objects/surfaces)
+                        // Priority 3: A Feature Point (fallback)
+                        val hit = hitResults.firstOrNull { hit ->
                             val trackable = hit.trackable
+                            
+                            val isPlane = trackable is Plane && trackable.isPoseInPolygon(hit.hitPose)
+                            val isDepthPoint = trackable is DepthPoint
+                            val isFeaturePoint = trackable is Point && trackable.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL
 
-                            // We can still add this check for safety, though it's guaranteed by the method.
-                            if (trackable is com.google.ar.core.InstantPlacementPoint) {
-                                // Limit the number of anchors
-                                if (anchors.size >= 20) {
-                                    anchors[0].detach()
-                                    anchors.removeAt(0)
-                                }
-                                // Create the anchor from the hit result's pose
-                                anchors.add(hit.createAnchor())
-                                mainScope.launch { result.success(true) }
-                            } else {
-                                mainScope.launch { result.success(false) }
+                            isPlane || isDepthPoint || isFeaturePoint
+                        }
+
+                        if (hit != null) {
+                            // Limit the number of anchors
+                            if (anchors.size >= 20) {
+                                anchors[0].detach()
+                                anchors.removeAt(0)
                             }
+                            // Create the anchor from the hit result's pose
+                            anchors.add(hit.createAnchor())
+                            mainScope.launch { result.success(true) }
                         } else {
                             mainScope.launch { result.success(false) }
                         }
@@ -296,6 +299,14 @@ class DinoARView(
                 arConfig.focusMode = Config.FocusMode.AUTO
                 arConfig.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
                 arConfig.instantPlacementMode = Config.InstantPlacementMode.LOCAL_Y_UP
+
+                // --- ENABLE DEPTH MODE ---
+                // This is crucial for obtaining accurate depth values for hit-testing
+                // on non-planar surfaces (like the objects you are segmenting).
+                if (session!!.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
+                    arConfig.depthMode = Config.DepthMode.AUTOMATIC
+                }
+
                 session?.configure(arConfig)
             }
 
@@ -470,15 +481,6 @@ class DinoARView(
         } catch (t: Throwable) {
             Log.e("DinoARView", "Exception on the OpenGL thread", t)
         }
-    }
-    
-    // --- Helper Methods ---
-    private fun configureSession() {
-        val config = Config(session)
-        config.focusMode = Config.FocusMode.AUTO
-        
-        
-        session?.configure(config)
     }
     
     /**
