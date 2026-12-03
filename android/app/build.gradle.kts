@@ -52,10 +52,10 @@ dependencies {
     implementation("com.google.android.material:material:1.1.0")
 
     // ONNX Runtime for Android
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.1")
 
     // OpenCV for Android
-    implementation("org.opencv:opencv:4.12.0")
+    implementation("org.opencv:opencv:5.0.0")
 }
 
 flutter {
